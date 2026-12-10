@@ -421,3 +421,39 @@ func TestAlertTagsWire(t *testing.T) {
 		}
 	}
 }
+
+// The PUT is a partial $set, so these must be omitted when unset: the server then
+// clears renotifyIntervalMinutes and re-derives displayName. When set, they must
+// go out under the API's names, and a response must decode them back.
+func TestAlertDisplayNameAndRenotifyWire(t *testing.T) {
+	t.Parallel()
+
+	b, err := json.Marshal(Alert{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"displayName", "renotifyIntervalMinutes"} {
+		if strings.Contains(string(b), `"`+k+`"`) {
+			t.Errorf("unset %s must be omitted, got %s", k, b)
+		}
+	}
+
+	name, every := "Checkout errors", 60
+	b, err = json.Marshal(Alert{DisplayName: &name, RenotifyIntervalMinutes: &every})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"displayName":"Checkout errors"`, `"renotifyIntervalMinutes":60`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("Marshal = %s, want %s", b, want)
+		}
+	}
+
+	var got Alert
+	if err := json.Unmarshal([]byte(`{"displayName":"Checkout errors","renotifyIntervalMinutes":60}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.DisplayName == nil || *got.DisplayName != name || got.RenotifyIntervalMinutes == nil || *got.RenotifyIntervalMinutes != every {
+		t.Errorf("Unmarshal = %+v", got)
+	}
+}

@@ -47,8 +47,12 @@ resource "clickhouse_clickstack_alert" "too_many_errors" {
   threshold_type = "above"
   interval       = "5m"
 
-  name    = "Too many production errors"
-  message = "Error volume exceeded threshold"
+  name         = "Too many production errors"
+  display_name = "Production errors"
+  message      = "Error volume exceeded threshold"
+
+  # While the alert keeps firing, notify again at most once an hour.
+  renotify_interval_minutes = 60
 
   # Leave unset to copy the saved search's tags.
   tags = ["production", "errors"]
@@ -190,11 +194,13 @@ resource "clickhouse_clickstack_alert" "legacy_single_channel" {
 - `channels` (Attributes List) Notification channels for the alert, in order. Between 1 and 10 entries, no duplicates. Exactly one of `channel` or `channels` must be set. (see [below for nested schema](#nestedatt--channels))
 - `chart_config` (String) Chart config for a standalone alert, as a JSON string in the same v2 API dialect as a tile's `config` in `dashboard_json`. Use `jsonencode(...)` or `file(...)`. Required when `source` is `inline` and rejected for the other sources. Only `line`, `stacked_bar` and `number` display types can be alerted on, as builder configs or raw SQL (`configType = "sql"`); PromQL charts (`configType = "promql"`) cannot. A builder config also takes a chart-level `name`, `where` and `whereLanguage`, which a tile config does not. Like `dashboard_json`, this value is the sole source of truth: edits made to the alert's chart in the UI are not reported as drift. Self-hosted ClickStack only for now: the ClickHouse Cloud gateway's alert API does not list `inline` among its sources and has no chart config field, so it rejects the request. `saved_search` and `tile` alerts work on both.
 - `dashboard_id` (String) ID of the dashboard that owns the tile. Required together with `tile_id` when `source` is `tile`: a tile lives inside its dashboard document, so it can only be looked up through the dashboard. Changing this forces replacement, including when the dashboard itself is replaced: the server deletes a dashboard's tile alerts along with it, so the alert cannot outlive the dashboard it points at.
+- `display_name` (String) Optional name shown in the alerts list and in notification titles (1-512 characters, no leading or trailing whitespace). When unset, the server derives it from the saved search, dashboard tile, or chart name each time the alert is written, and Terraform does not track it. Importing an alert leaves it unset.
 - `group_by` (String) Optional expression to evaluate the alert per group (saved-search alerts only). Sticky once set: the API keeps the previous value when the field is omitted and cannot clear it, so removing it from config is a no-op (recreate the alert to fully reset it).
 - `message` (String) Optional notification message template (1-4096 characters).
 - `name` (String) Optional alert name (1-512 characters).
 - `note` (String) Optional markdown note (1-4096 characters).
 - `num_consecutive_windows` (Number) Fire only after the condition holds for this many consecutive windows (>= 1).
+- `renotify_interval_minutes` (Number) While the alert keeps firing, repeat its notification at most once every this many minutes (>= 1). When unset, the alert notifies on every evaluation. The alert only notifies when it is evaluated, so a value below `interval` has no effect.
 - `saved_search_id` (String) ID of the saved search this alert evaluates. Required when `source` is `saved_search`.
 - `schedule_offset_minutes` (Number) Offset window boundaries by this many minutes (0-1439, and less than the interval). Mutually exclusive with `schedule_start_at`; setting one clears the other.
 - `schedule_start_at` (String) Absolute UTC anchor (RFC3339) for window alignment. Mutually exclusive with a non-zero `schedule_offset_minutes`; setting one clears the other.

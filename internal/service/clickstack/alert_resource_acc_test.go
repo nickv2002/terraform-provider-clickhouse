@@ -42,6 +42,37 @@ func TestAccAlertResource(t *testing.T) {
 				),
 			},
 			{
+				// The API's PUT resets both fields when they are omitted, so they
+				// must be sent on every update that keeps them.
+				Config: testAccAlertResourceConfig(300, `display_name = "tf-acc-alert display"
+  renotify_interval_minutes = 60`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("clickhouse_clickstack_alert.test", "threshold", "300"),
+					resource.TestCheckResourceAttr("clickhouse_clickstack_alert.test", "display_name", "tf-acc-alert display"),
+					resource.TestCheckResourceAttr("clickhouse_clickstack_alert.test", "renotify_interval_minutes", "60"),
+				),
+			},
+			{
+				// An unrelated update must keep both: this is the reset the
+				// fields were added to prevent.
+				Config: testAccAlertResourceConfig(350, `display_name = "tf-acc-alert display"
+  renotify_interval_minutes = 60`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("clickhouse_clickstack_alert.test", "threshold", "350"),
+					resource.TestCheckResourceAttr("clickhouse_clickstack_alert.test", "display_name", "tf-acc-alert display"),
+					resource.TestCheckResourceAttr("clickhouse_clickstack_alert.test", "renotify_interval_minutes", "60"),
+				),
+			},
+			{
+				// Import reads renotify_interval_minutes back. display_name is left
+				// unset by design: the server returns a derived name for alerts that
+				// never set one, and import cannot tell the two apart.
+				ResourceName:            "clickhouse_clickstack_alert.test",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"team", "display_name"},
+			},
+			{
 				// Switching representations is the migration path users take, and
 				// the API reduces the alert to the single channel. `channels` must
 				// go null rather than keeping a stale list from the response.
@@ -49,6 +80,10 @@ func TestAccAlertResource(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPair("clickhouse_clickstack_alert.test", "channel.webhook_id", "clickhouse_clickstack_webhook.test", "id"),
 					resource.TestCheckNoResourceAttr("clickhouse_clickstack_alert.test", "channels.#"),
+					// Removed from config: the server re-derives the display name and
+					// clears renotify, and neither is left in state.
+					resource.TestCheckNoResourceAttr("clickhouse_clickstack_alert.test", "display_name"),
+					resource.TestCheckNoResourceAttr("clickhouse_clickstack_alert.test", "renotify_interval_minutes"),
 				),
 			},
 			{
@@ -70,7 +105,7 @@ func TestAccAlertResource(t *testing.T) {
 	})
 }
 
-func testAccAlertResourceConfig(threshold int, tags string) string {
+func testAccAlertResourceConfig(threshold int, extra string) string {
 	return fmt.Sprintf(`
 resource "clickhouse_clickstack_webhook" "test" {
   name    = "tf-acc-alert-webhook"
@@ -110,7 +145,7 @@ resource "clickhouse_clickstack_alert" "test" {
   interval       = "5m"
   %s
 }
-`, os.Getenv("CLICKSTACK_SOURCE_ID"), threshold, tags)
+`, os.Getenv("CLICKSTACK_SOURCE_ID"), threshold, extra)
 }
 
 // testAccAlertResourceSingleChannelConfig is testAccAlertResourceConfig with the

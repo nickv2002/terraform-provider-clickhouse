@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -190,20 +191,22 @@ type alertResourceModel struct {
 	// Terraform resolves it, and reflecting that into *alertChannelModel or
 	// []alertChannelModel fails Config.Get with a "this is always an error in
 	// the provider" diagnostic (see asChannel/asChannels).
-	Channel               types.Object  `tfsdk:"channel"`
-	Channels              types.List    `tfsdk:"channels"`
-	Threshold             types.Float64 `tfsdk:"threshold"`
-	ThresholdType         types.String  `tfsdk:"threshold_type"`
-	ThresholdMax          types.Float64 `tfsdk:"threshold_max"`
-	Interval              types.String  `tfsdk:"interval"`
-	NumConsecutiveWindows types.Int64   `tfsdk:"num_consecutive_windows"`
-	ScheduleOffsetMinutes types.Int64   `tfsdk:"schedule_offset_minutes"`
-	ScheduleStartAt       types.String  `tfsdk:"schedule_start_at"`
-	Name                  types.String  `tfsdk:"name"`
-	Message               types.String  `tfsdk:"message"`
-	Note                  types.String  `tfsdk:"note"`
-	Tags                  types.List    `tfsdk:"tags"`
-	TagsAll               types.Set     `tfsdk:"tags_all"`
+	Channel                 types.Object  `tfsdk:"channel"`
+	Channels                types.List    `tfsdk:"channels"`
+	Threshold               types.Float64 `tfsdk:"threshold"`
+	ThresholdType           types.String  `tfsdk:"threshold_type"`
+	ThresholdMax            types.Float64 `tfsdk:"threshold_max"`
+	Interval                types.String  `tfsdk:"interval"`
+	NumConsecutiveWindows   types.Int64   `tfsdk:"num_consecutive_windows"`
+	RenotifyIntervalMinutes types.Int64   `tfsdk:"renotify_interval_minutes"`
+	ScheduleOffsetMinutes   types.Int64   `tfsdk:"schedule_offset_minutes"`
+	ScheduleStartAt         types.String  `tfsdk:"schedule_start_at"`
+	Name                    types.String  `tfsdk:"name"`
+	DisplayName             types.String  `tfsdk:"display_name"`
+	Message                 types.String  `tfsdk:"message"`
+	Note                    types.String  `tfsdk:"note"`
+	Tags                    types.List    `tfsdk:"tags"`
+	TagsAll                 types.Set     `tfsdk:"tags_all"`
 }
 
 func (r *alertResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -339,6 +342,12 @@ func (r *alertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Optional:    true,
 				Description: "Fire only after the condition holds for this many consecutive windows (>= 1).",
 			},
+			"renotify_interval_minutes": schema.Int64Attribute{
+				Optional: true,
+				Description: "While the alert keeps firing, repeat its notification at most once every this " +
+					"many minutes (>= 1). When unset, the alert notifies on every evaluation. The alert only " +
+					"notifies when it is evaluated, so a value below `interval` has no effect.",
+			},
 			"schedule_offset_minutes": schema.Int64Attribute{
 				Optional: true,
 				Description: "Offset window boundaries by this many minutes (0-1439, and less than the " +
@@ -354,6 +363,13 @@ func (r *alertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			nameAttr: schema.StringAttribute{
 				Optional:    true,
 				Description: "Optional alert name (1-512 characters).",
+			},
+			"display_name": schema.StringAttribute{
+				Optional: true,
+				Description: "Optional name shown in the alerts list and in notification titles (1-512 " +
+					"characters, no leading or trailing whitespace). When unset, the server derives it from the " +
+					"saved search, dashboard tile, or chart name each time the alert is written, and Terraform " +
+					"does not track it. Importing an alert leaves it unset.",
 			},
 			"message": schema.StringAttribute{
 				Optional:    true,
@@ -609,8 +625,20 @@ func (m *alertResourceModel) validate(ctx context.Context) diag.Diagnostics {
 		diags.AddAttributeError(path.Root("num_consecutive_windows"), "Invalid value",
 			"num_consecutive_windows must be at least 1")
 	}
+	if known(m.RenotifyIntervalMinutes) && m.RenotifyIntervalMinutes.ValueInt64() < 1 {
+		diags.AddAttributeError(path.Root("renotify_interval_minutes"), "Invalid value",
+			"renotify_interval_minutes must be at least 1")
+	}
 
 	validateLen(&diags, path.Root("name"), m.Name, 512)
+	validateLen(&diags, path.Root("display_name"), m.DisplayName, 512)
+	// The server trims display names (JavaScript trim, which also strips the
+	// U+FEFF byte order mark), so surrounding whitespace would come back changed
+	// and fail the apply as an inconsistent result.
+	if known(m.DisplayName) && strings.TrimFunc(m.DisplayName.ValueString(), isJSTrimmed) != m.DisplayName.ValueString() {
+		diags.AddAttributeError(path.Root("display_name"), "Invalid display_name",
+			"display_name must not have leading or trailing whitespace")
+	}
 	validateLen(&diags, path.Root("message"), m.Message, 4096)
 	validateLen(&diags, path.Root("note"), m.Note, 4096)
 
@@ -985,6 +1013,7 @@ func (m *alertResourceModel) toClient(ctx context.Context) (client.Alert, diag.D
 		TileID:          m.TileID.ValueString(),
 		GroupBy:         optStringPtr(m.GroupBy),
 		Name:            optStringPtr(m.Name),
+		DisplayName:     optStringPtr(m.DisplayName),
 		Message:         optStringPtr(m.Message),
 		Note:            optStringPtr(m.Note),
 		ScheduleStartAt: optStringPtr(m.ScheduleStartAt),
@@ -1034,6 +1063,10 @@ func (m *alertResourceModel) toClient(ctx context.Context) (client.Alert, diag.D
 	if known(m.NumConsecutiveWindows) {
 		v := int(m.NumConsecutiveWindows.ValueInt64())
 		al.NumConsecutiveWindows = &v
+	}
+	if known(m.RenotifyIntervalMinutes) {
+		v := int(m.RenotifyIntervalMinutes.ValueInt64())
+		al.RenotifyIntervalMinutes = &v
 	}
 	if known(m.Tags) {
 		tags := []string{}
@@ -1118,6 +1151,11 @@ func (m *alertResourceModel) applyAlert(ctx context.Context, al *client.Alert) d
 	} else {
 		m.NumConsecutiveWindows = types.Int64Null()
 	}
+	if al.RenotifyIntervalMinutes != nil {
+		m.RenotifyIntervalMinutes = types.Int64Value(int64(*al.RenotifyIntervalMinutes))
+	} else {
+		m.RenotifyIntervalMinutes = types.Int64Null()
+	}
 	// The server forces the offset to 0 when scheduling by start-at (or when no
 	// scheduling is set). Treat a *server-forced* 0 as "unset" (null) so it does
 	// not show a spurious diff against a null config — but preserve a 0 the config
@@ -1144,6 +1182,12 @@ func (m *alertResourceModel) applyAlert(ctx context.Context, al *client.Alert) d
 		m.ScheduleStartAt = types.StringPointerValue(al.ScheduleStartAt)
 	}
 	m.Name = types.StringPointerValue(al.Name)
+	// Every response carries a display name, derived from the alert's target
+	// when none was set. Like an unset `tags`, an unset display_name stays out of
+	// state; otherwise every alert without one would diff on the derived value.
+	if !m.DisplayName.IsNull() {
+		m.DisplayName = types.StringPointerValue(al.DisplayName)
+	}
 	m.Message = types.StringPointerValue(al.Message)
 	m.Note = types.StringPointerValue(al.Note)
 	return diags
@@ -1216,6 +1260,9 @@ type nullUnknown interface {
 
 // known reports whether a value is neither null nor unknown, i.e. safe to read.
 func known(v nullUnknown) bool { return !v.IsNull() && !v.IsUnknown() }
+
+// isJSTrimmed reports whether JavaScript's String.prototype.trim strips r.
+func isJSTrimmed(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }
 
 // validateLen adds an error when a set string value is empty or exceeds max.
 func validateLen(diags *diag.Diagnostics, p path.Path, v types.String, max int) {
