@@ -23,8 +23,12 @@ resource "clickhouse_clickstack_alert" "too_many_errors" {
   threshold_type = "above"
   interval       = "5m"
 
-  name    = "Too many production errors"
-  message = "Error volume exceeded threshold"
+  name         = "Too many production errors"
+  display_name = "Production errors"
+  message      = "Error volume exceeded threshold"
+
+  # While the alert keeps firing, notify again at most once an hour.
+  renotify_interval_minutes = 60
 
   # Leave unset to copy the saved search's tags.
   tags = ["production", "errors"]

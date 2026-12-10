@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -84,6 +85,13 @@ func TestAlertResource_Schema(t *testing.T) {
 	for _, attr := range []string{"schedule_offset_minutes", "schedule_start_at"} {
 		if a, ok := resp.Schema.Attributes[attr]; !ok || a.IsComputed() {
 			t.Errorf("%q must be Optional (not Computed) so mode switches clear it", attr)
+		}
+	}
+	// Both reset on the server when omitted, so they must be plain Optional:
+	// Computed would keep the old value in the plan and never clear it.
+	for _, attr := range []string{"display_name", "renotify_interval_minutes"} {
+		if a, ok := resp.Schema.Attributes[attr]; !ok || !a.IsOptional() || a.IsComputed() {
+			t.Errorf("%q must be Optional and not Computed", attr)
 		}
 	}
 	for _, attr := range []string{"source", "dashboard_id", "tile_id", "chart_config"} {
@@ -193,26 +201,28 @@ func readChanList(t *testing.T, l types.List) []alertChannelModel {
 // mkAlert builds a valid saved-search alert model; mods tweaks it per case.
 func mkAlert(mods func(*alertResourceModel)) alertResourceModel {
 	m := alertResourceModel{
-		Source:                types.StringValue(alertSourceSavedSearch),
-		SavedSearchID:         types.StringValue("ss1"),
-		DashboardID:           types.StringNull(),
-		TileID:                types.StringNull(),
-		ChartConfig:           types.StringNull(),
-		GroupBy:               types.StringNull(),
-		Channel:               chanObj(webhookChannel("wh1")),
-		Channels:              nullChanList(),
-		Threshold:             types.Float64Value(100),
-		ThresholdType:         types.StringValue(thresholdTypeAbove),
-		ThresholdMax:          types.Float64Null(),
-		Interval:              types.StringValue("5m"),
-		NumConsecutiveWindows: types.Int64Null(),
-		ScheduleOffsetMinutes: types.Int64Null(),
-		ScheduleStartAt:       types.StringNull(),
-		Name:                  types.StringNull(),
-		Message:               types.StringNull(),
-		Note:                  types.StringNull(),
-		Tags:                  types.ListNull(types.StringType),
-		TagsAll:               types.SetNull(types.StringType),
+		Source:                  types.StringValue(alertSourceSavedSearch),
+		SavedSearchID:           types.StringValue("ss1"),
+		DashboardID:             types.StringNull(),
+		TileID:                  types.StringNull(),
+		ChartConfig:             types.StringNull(),
+		GroupBy:                 types.StringNull(),
+		Channel:                 chanObj(webhookChannel("wh1")),
+		Channels:                nullChanList(),
+		Threshold:               types.Float64Value(100),
+		ThresholdType:           types.StringValue(thresholdTypeAbove),
+		ThresholdMax:            types.Float64Null(),
+		Interval:                types.StringValue("5m"),
+		NumConsecutiveWindows:   types.Int64Null(),
+		RenotifyIntervalMinutes: types.Int64Null(),
+		ScheduleOffsetMinutes:   types.Int64Null(),
+		ScheduleStartAt:         types.StringNull(),
+		Name:                    types.StringNull(),
+		DisplayName:             types.StringNull(),
+		Message:                 types.StringNull(),
+		Note:                    types.StringNull(),
+		Tags:                    types.ListNull(types.StringType),
+		TagsAll:                 types.SetNull(types.StringType),
 	}
 	if mods != nil {
 		mods(&m)
@@ -404,6 +414,56 @@ func TestAlertResource_Validate(t *testing.T) {
 		{
 			"num_consecutive_windows below 1",
 			func(m *alertResourceModel) { m.NumConsecutiveWindows = types.Int64Value(0) },
+			true,
+		},
+		{
+			"renotify_interval_minutes below 1",
+			func(m *alertResourceModel) { m.RenotifyIntervalMinutes = types.Int64Value(0) },
+			true,
+		},
+		{
+			"renotify_interval_minutes of 1",
+			func(m *alertResourceModel) { m.RenotifyIntervalMinutes = types.Int64Value(1) },
+			false,
+		},
+		{
+			"renotify_interval_minutes unknown",
+			func(m *alertResourceModel) { m.RenotifyIntervalMinutes = types.Int64Unknown() },
+			false,
+		},
+		{
+			"display_name set",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue("Checkout errors") },
+			false,
+		},
+		{
+			"display_name empty",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue("") },
+			true,
+		},
+		{
+			"display_name too long",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue(strings.Repeat("a", 513)) },
+			true,
+		},
+		{
+			"display_name at max length",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue(strings.Repeat("a", 512)) },
+			false,
+		},
+		{
+			"display_name with surrounding whitespace",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue(" Checkout errors") },
+			true,
+		},
+		{
+			"display_name with a leading byte order mark",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue("\uFEFFCheckout errors") },
+			true,
+		},
+		{
+			"display_name whitespace only",
+			func(m *alertResourceModel) { m.DisplayName = types.StringValue("   ") },
 			true,
 		},
 		{
@@ -767,9 +827,25 @@ func TestAlertResource_ToClient(t *testing.T) {
 		t.Parallel()
 		m := mkAlert(nil)
 		al, _ := m.toClient(context.Background())
-		if al.GroupBy != nil || al.Name != nil || al.ScheduleStartAt != nil || al.NumConsecutiveWindows != nil {
-			t.Errorf("expected nil optional pointers, got groupBy=%v name=%v startAt=%v ncw=%v",
-				al.GroupBy, al.Name, al.ScheduleStartAt, al.NumConsecutiveWindows)
+		if al.GroupBy != nil || al.Name != nil || al.DisplayName != nil || al.ScheduleStartAt != nil ||
+			al.NumConsecutiveWindows != nil || al.RenotifyIntervalMinutes != nil {
+			t.Errorf("expected nil optional pointers, got groupBy=%v name=%v displayName=%v startAt=%v ncw=%v renotify=%v",
+				al.GroupBy, al.Name, al.DisplayName, al.ScheduleStartAt, al.NumConsecutiveWindows, al.RenotifyIntervalMinutes)
+		}
+	})
+
+	t.Run("display_name and renotify_interval_minutes sent when set", func(t *testing.T) {
+		t.Parallel()
+		m := mkAlert(func(m *alertResourceModel) {
+			m.DisplayName = types.StringValue("Checkout errors")
+			m.RenotifyIntervalMinutes = types.Int64Value(60)
+		})
+		al, _ := m.toClient(context.Background())
+		if al.DisplayName == nil || *al.DisplayName != "Checkout errors" {
+			t.Errorf("displayName = %v, want Checkout errors", al.DisplayName)
+		}
+		if al.RenotifyIntervalMinutes == nil || *al.RenotifyIntervalMinutes != 60 {
+			t.Errorf("renotifyIntervalMinutes = %v, want 60", al.RenotifyIntervalMinutes)
 		}
 	})
 
@@ -868,8 +944,48 @@ func TestAlertResource_ApplyAlert(t *testing.T) {
 		t.Parallel()
 		var m alertResourceModel
 		m.applyAlert(context.Background(), &client.Alert{ThresholdType: thresholdTypeAbove, Channel: client.AlertChannel{Type: "webhook"}})
-		if !m.GroupBy.IsNull() || !m.Name.IsNull() || !m.ScheduleStartAt.IsNull() || !m.NumConsecutiveWindows.IsNull() {
+		if !m.GroupBy.IsNull() || !m.Name.IsNull() || !m.ScheduleStartAt.IsNull() || !m.NumConsecutiveWindows.IsNull() ||
+			!m.RenotifyIntervalMinutes.IsNull() {
 			t.Errorf("nil server optionals must map to null: %+v", m)
+		}
+	})
+
+	t.Run("renotify_interval_minutes read back from server", func(t *testing.T) {
+		t.Parallel()
+		every := 30
+		// Null in the model, as after import or when set outside Terraform: the
+		// server value must land in state so drift shows.
+		m := mkAlert(nil)
+		m.applyAlert(context.Background(), &client.Alert{
+			ThresholdType: thresholdTypeAbove, Channel: client.AlertChannel{Type: "webhook"},
+			RenotifyIntervalMinutes: &every,
+		})
+		if m.RenotifyIntervalMinutes.ValueInt64() != 30 {
+			t.Errorf("renotify_interval_minutes = %v, want 30", m.RenotifyIntervalMinutes)
+		}
+	})
+
+	t.Run("set display_name tracks the server value", func(t *testing.T) {
+		t.Parallel()
+		got := "Renamed in the UI"
+		m := mkAlert(func(m *alertResourceModel) { m.DisplayName = types.StringValue("Checkout errors") })
+		m.applyAlert(context.Background(), &client.Alert{
+			ThresholdType: thresholdTypeAbove, Channel: client.AlertChannel{Type: "webhook"}, DisplayName: &got,
+		})
+		if m.DisplayName.ValueString() != got {
+			t.Errorf("display_name = %v, want the server value %q so drift shows", m.DisplayName, got)
+		}
+	})
+
+	t.Run("unset display_name ignores the derived server value", func(t *testing.T) {
+		t.Parallel()
+		derived := "Saved search name"
+		m := mkAlert(nil)
+		m.applyAlert(context.Background(), &client.Alert{
+			ThresholdType: thresholdTypeAbove, Channel: client.AlertChannel{Type: "webhook"}, DisplayName: &derived,
+		})
+		if !m.DisplayName.IsNull() {
+			t.Errorf("display_name = %v, want null when unset", m.DisplayName)
 		}
 	})
 
@@ -1196,6 +1312,99 @@ func TestAlertResource_CRUD(t *testing.T) {
 		resp.State.Get(ctx, &got)
 		if got.Threshold.ValueFloat64() != 250 {
 			t.Errorf("threshold=%v, want 250", got.Threshold.ValueFloat64())
+		}
+	})
+
+	// The PUT is a partial $set that resets omitted fields, so an update has to
+	// send display_name and renotify_interval_minutes when set, and omit them when
+	// removed. Either way the state written must match the plan, or the
+	// framework fails the apply with an inconsistent result.
+	for _, tc := range []struct {
+		name        string
+		displayName types.String
+		renotify    types.Int64
+		wantBody    []string
+		absent      []string
+	}{
+		{
+			name: "set", displayName: types.StringValue("Checkout errors"), renotify: types.Int64Value(60),
+			wantBody: []string{`"displayName":"Checkout errors"`, `"renotifyIntervalMinutes":60`},
+		},
+		{
+			name: "removed", displayName: types.StringNull(), renotify: types.Int64Null(),
+			absent: []string{`"displayName"`, `"renotifyIntervalMinutes"`},
+		},
+	} {
+		t.Run("update display_name and renotify_interval_minutes "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &alertResource{client: dashboardTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				b, _ := io.ReadAll(req.Body)
+				for _, want := range tc.wantBody {
+					if !strings.Contains(string(b), want) {
+						t.Errorf("request body %s missing %s", b, want)
+					}
+				}
+				for _, k := range tc.absent {
+					if strings.Contains(string(b), k) {
+						t.Errorf("request body %s must omit %s", b, k)
+					}
+				}
+				// The server echoes a derived display name when none is set.
+				displayName, renotify := `"Saved search name"`, "null"
+				if !tc.displayName.IsNull() {
+					displayName, renotify = fmt.Sprintf("%q", tc.displayName.ValueString()), fmt.Sprint(tc.renotify.ValueInt64())
+				}
+				_, _ = io.WriteString(w, `{"data":{"id":"al1","source":"saved_search","savedSearchId":"ss1","interval":"5m",`+
+					`"threshold":100,"thresholdType":"above","channel":{"type":"webhook","webhookId":"wh1"},`+
+					`"displayName":`+displayName+`,"renotifyIntervalMinutes":`+renotify+`}}`)
+			}))}
+			planned := mkAlert(func(m *alertResourceModel) {
+				m.ID = types.StringValue("al1")
+				m.DisplayName = tc.displayName
+				m.RenotifyIntervalMinutes = tc.renotify
+			})
+			plan := tfsdk.Plan{Schema: sch}
+			if d := plan.Set(ctx, planned); d.HasError() {
+				t.Fatalf("plan.Set: %s", d)
+			}
+			resp := &fwresource.UpdateResponse{State: tfsdk.State{Schema: sch}}
+			r.Update(ctx, fwresource.UpdateRequest{Plan: plan}, resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("Update: %s", resp.Diagnostics)
+			}
+			var got alertResourceModel
+			resp.State.Get(ctx, &got)
+			if !got.DisplayName.Equal(tc.displayName) || !got.RenotifyIntervalMinutes.Equal(tc.renotify) {
+				t.Errorf("state display_name=%v renotify_interval_minutes=%v, want the planned %v and %v",
+					got.DisplayName, got.RenotifyIntervalMinutes, tc.displayName, tc.renotify)
+			}
+		})
+	}
+
+	t.Run("import leaves display_name unset and reads renotify_interval_minutes", func(t *testing.T) {
+		t.Parallel()
+		r := &alertResource{client: dashboardTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"data":{"id":"al1","source":"saved_search","savedSearchId":"ss1","interval":"5m",`+
+				`"threshold":100,"thresholdType":"above","channel":{"type":"webhook","webhookId":"wh1"},`+
+				`"displayName":"Checkout errors","renotifyIntervalMinutes":15}}`)
+		}))}
+		// ImportState sets only the id; Read fills in the rest.
+		imported := tfsdk.State{Schema: sch, Raw: tftypes.NewValue(sch.Type().TerraformType(ctx), nil)}
+		if d := imported.SetAttribute(ctx, path.Root("id"), "al1"); d.HasError() {
+			t.Fatalf("SetAttribute: %s", d)
+		}
+		resp := &fwresource.ReadResponse{State: imported}
+		r.Read(ctx, fwresource.ReadRequest{State: imported}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("Read: %s", resp.Diagnostics)
+		}
+		var got alertResourceModel
+		resp.State.Get(ctx, &got)
+		if !got.DisplayName.IsNull() {
+			t.Errorf("display_name = %v, want null after import", got.DisplayName)
+		}
+		if got.RenotifyIntervalMinutes.ValueInt64() != 15 {
+			t.Errorf("renotify_interval_minutes = %v, want 15", got.RenotifyIntervalMinutes)
 		}
 	})
 
